@@ -9,6 +9,9 @@
   "allowIpSetArns": [
     "arn:aws:wafv2:us-east-1:123456789012:global/ipset/Office/00000000-0000-0000-0000-000000000000"
   ],
+  "allowIpSetParameters": [
+    "/my-app/admin-ip-set-arn"
+  ],
   "originPrefixList": "pl-3b927c52",
   "ami": "ami-0123456789abcdef0",
   "ref": "7e87f3b8f885e2d76607ae49850bc519fb755789",

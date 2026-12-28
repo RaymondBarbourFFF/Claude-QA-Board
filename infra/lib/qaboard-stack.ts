@@ -13,7 +13,9 @@
  *   - CloudFront reaches it as a VPC origin, straight to the server's 8080 (its security group lets in only CloudFront's
  *     origin-facing addresses, config originPrefixList), sending X-Origin-Verify with the key in Secrets Manager
  *     (<secretPrefix>/origin-verify): nginx refuses a request without it.
- *   - The WAF: the addresses in the IP sets config allowIpSetArns names (read, never changed: an office's), whose
+ *   - The WAF: the addresses in the IP sets config allowIpSetArns names, and those whose ARNs are in the parameters
+ *     allowIpSetParameters names (read at deploy; FFF's admins' tester-page addresses, kept by its site's app; read,
+ *     never changed: an office's), whose
  *     browsers nginx gives the board's key; and, from anywhere, a request carrying a key (the X-QA-Key header or
  *     ?key=), which the board itself checks: Claude sessions and the board's watcher on changing addresses. Those are
  *     limited to 2000 requests in 5 minutes from one address. Everyone else gets server/blocked.html.
@@ -47,6 +49,8 @@ export interface BoardConfig {
   zoneName: string;
   vpcId: string;
   allowIpSetArns: string[];
+  /** Parameter Store names holding more IP sets' ARNs to allow (one kept by another app, as FFF's admins'). */
+  allowIpSetParameters?: string[];
   originPrefixList: string;
   ami: string;
   ref: string;
@@ -196,6 +200,8 @@ export class QaBoardStack extends cdk.Stack {
           textTransformations: [{ priority: 0, type: 'NONE' }] } }
       ] }
     };
+    const allowed = [...board.allowIpSetArns,
+      ...(board.allowIpSetParameters || []).map((name) => ssm.StringParameter.valueForStringParameter(this, name))];
     const acl = new wafv2.CfnWebACL(this, 'WebAcl', {
       scope: 'CLOUDFRONT',
       defaultAction: { block: { customResponse: { responseCode: 403, customResponseBodyKey: 'blocked' } } },
@@ -204,7 +210,7 @@ export class QaBoardStack extends cdk.Stack {
       description: 'The QA board - its allowed addresses, and requests carrying the board key',
       visibilityConfig: visibility(name),
       rules: [
-        ...board.allowIpSetArns.map((arn, i) => ({ name: 'allowed-' + i, priority: i, action: { allow: {} },
+        ...allowed.map((arn, i) => ({ name: 'allowed-' + i, priority: i, action: { allow: {} },
           statement: { ipSetReferenceStatement: { arn } }, visibilityConfig: visibility(name + '-allowed-' + i) })),
         { name: 'key-rate', priority: 100, action: { block: {} },
           statement: { rateBasedStatement: { limit: 2000, evaluationWindowSec: 300, aggregateKeyType: 'IP', scopeDownStatement: hasKey } },

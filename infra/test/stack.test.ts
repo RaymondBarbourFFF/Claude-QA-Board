@@ -40,8 +40,15 @@ test('the data volume is kept and snapshotted daily for 14 days; the backups buc
 test('the WAF blocks by default, allows the configured IP sets, then a key, rate-limited', () => {
   const acl = ofType('AWS::WAFv2::WebACL')[0].Properties;
   expect(acl.DefaultAction.Block).toBeDefined();
-  expect(acl.Rules.map((r: any) => r.Name)).toEqual([...board.allowIpSetArns.map((_: string, i: number) => 'allowed-' + i), 'key-rate', 'key']);
-  expect(acl.Rules.slice(0, board.allowIpSetArns.length).map((r: any) => r.Statement.IPSetReferenceStatement.Arn)).toEqual(board.allowIpSetArns);
+  const sets = board.allowIpSetArns.length + (board.allowIpSetParameters || []).length;
+  expect(acl.Rules.map((r: any) => r.Name)).toEqual([...Array.from({ length: sets }, (_, i) => 'allowed-' + i), 'key-rate', 'key']);
+  const arns = acl.Rules.slice(0, sets).map((r: any) => r.Statement.IPSetReferenceStatement.Arn);
+  expect(arns.slice(0, board.allowIpSetArns.length)).toEqual(board.allowIpSetArns);
+  // Each parameter is read at deploy (a CloudFormation parameter of type AWS::SSM::Parameter::Value<String>).
+  for (const [i, name] of (board.allowIpSetParameters || []).entries()) {
+    const ref = arns[board.allowIpSetArns.length + i].Ref;
+    expect(template.Parameters[ref]).toMatchObject({ Type: 'AWS::SSM::Parameter::Value<String>', Default: name });
+  }
   expect(acl.Rules.find((r: any) => r.Name === 'key-rate').Statement.RateBasedStatement.Limit).toBe(2000);
 });
 

@@ -8,7 +8,7 @@ https://qaboard.www-dev.funkyfriendsfactory.com/ (its settings `config/fff.json`
 
 ```
 browser / Claude session ──HTTPS──▶ CloudFront <address>
-        WAF: the IP sets in allowIpSetArns (browsers need no key there), or a request carrying a key
+        WAF: the IP sets in allowIpSetArns and allowIpSetParameters (browsers need no key there), or a request carrying a key
              (X-QA-Key header or ?key=), at most 2000 in 5 minutes from one address; anyone else server/blocked.html
                          │  VPC origin (no public address anywhere), X-Origin-Verify: <Secrets Manager's key>
                          ▼
@@ -31,7 +31,9 @@ browser / Claude session ──HTTPS──▶ CloudFront <address>
   once with `put-secret-value`) and `<secretPrefix>/origin-verify` (CloudFront's), read by the server each time the board
   starts. Nothing secret is in a file.
 
-**Who gets in.** A browser from an address in one of the allowed IP sets (the office's) needs no key. Claude sessions and
+**Who gets in.** A browser from an address in one of the allowed IP sets needs no key: for FFF's board, the office's
+fixed address (FFF's AdminIps, by ARN) and the addresses its admins register on tester.www-dev (an IP set FFF's site
+keeps, its ARN in the parameter `/ffs/dev/admin-ip-set-arn`, read at each deploy; deploy after it exists). Claude sessions and
 the board's watcher on changing addresses send the key, as `X-QA-Key` or `?key=`, which the board checks. The board's
 web terminal can't reach a Claude Code machine from AWS: run it on the LAN board.
 
