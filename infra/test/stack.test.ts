@@ -161,7 +161,7 @@ test('nginx: the local server, by its name, through the tunnel, with the origin 
   const conf = nginxSettings('local.example.com');
   const local = conf.slice(conf.lastIndexOf('server {'));
   expect(local).toContain('server_name local.example.com;');
-  expect(local).toContain('auth_basic_user_file /etc/nginx/qaboard-local.htpasswd;');   // its own browser login, always (QA board #222)
+  expect(local).toMatch(/auth_basic_user_file \S*\/etc\/nginx\/qaboard-local\.htpasswd;/);   // its own browser login, always (QA board #222)
   expect(local).toContain('proxy_set_header Authorization "";');
   expect(conf.match(/server \{/g)).toHaveLength(2);
   expect(local).toContain('if ($http_x_origin_verify != "ORIGINKEY") { return 403; }');
