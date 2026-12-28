@@ -1382,8 +1382,11 @@ class Handler(BaseHTTPRequestHandler):
         return clean_name(q.get("who") or self.headers.get("X-QA-Who") or "claude")
 
     def _base_url(self):
+        # Behind a proxy that ends HTTPS (nginx under CloudFront in AWS) the board's own links are https: the proxy says
+        # so in X-Forwarded-Proto; only "https" or "http" are taken from it.
         host = self.headers.get("Host") or "localhost"
-        return "http://%s" % host
+        proto = (self.headers.get("X-Forwarded-Proto") or "").strip().lower()
+        return "%s://%s" % ("https" if proto == "https" else "http", host)
 
     # ---- the web terminal, served through the board: /terminal/ro/ (watch) and /terminal/rw/ (type)
     # Two ttyd's (--term-ro-port, --term-rw-port on --term-host) attach to Claude's tmux session; the board passes
