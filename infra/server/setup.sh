@@ -75,6 +75,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
         proxy_set_header X-QA-Key \$qa_key;
+        proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Origin-Verify "";
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection \$connection_upgrade;

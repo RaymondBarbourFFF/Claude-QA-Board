@@ -67,7 +67,7 @@ export interface QaBoardStackProps extends cdk.StackProps {
 }
 
 // The board's repository: public, so the server clones it with no key.
-const BOARD_REPO = 'https://github.com/XRayA4T/Claude-QA-Board.git';
+const BOARD_REPO = 'https://github.com/RaymondBarbourFFF/Claude-QA-Board.git';   // FFF's own fork (question 222)
 // The tag Data Lifecycle Manager snapshots by.
 const SNAPSHOT_TAG = { key: 'qaboard-snapshots', value: 'daily' };
 
