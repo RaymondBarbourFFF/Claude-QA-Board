@@ -1,0 +1,28 @@
+{
+  "name": "qaboard-infra",
+  "private": true,
+  "description": "The QA board's own AWS: one server behind CloudFront (docs: infra/README.md)",
+  "scripts": {
+    "synth": "cdk synth -q",
+    "test": "cdk synth -q && jest",
+    "deploy": "cdk deploy"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "2.272.0",
+    "constructs": "10.5.0"
+  },
+  "devDependencies": {
+    "@types/jest": "^30",
+    "@types/node": "^24.10.1",
+    "aws-cdk": "2.1145.0",
+    "jest": "^30",
+    "ts-jest": "^29.4.0",
+    "tsx": "^4.23.0",
+    "typescript": "~5.9.0"
+  },
+  "jest": {
+    "preset": "ts-jest",
+    "testEnvironment": "node",
+    "testTimeout": 120000
+  }
+}

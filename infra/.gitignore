@@ -1,0 +1,5 @@
+node_modules/
+cdk.out/
+config/*.json
+!config/example.json
+cdk.context.json

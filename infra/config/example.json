@@ -1,0 +1,21 @@
+{
+  "_comment": "Copy to config/<name>.json (git-ignored: it names your account and network) and deploy with npx cdk deploy -c config=<name>. Nothing in it is secret: the board's key and CloudFront's origin key are in Secrets Manager.",
+  "stackName": "QaBoardExample",
+  "account": "123456789012",
+  "region": "us-east-1",
+  "address": "qaboard.example.com",
+  "zoneName": "example.com",
+  "vpcId": "vpc-0123456789abcdef0",
+  "allowIpSetArns": [
+    "arn:aws:wafv2:us-east-1:123456789012:global/ipset/Office/00000000-0000-0000-0000-000000000000"
+  ],
+  "originPrefixList": "pl-3b927c52",
+  "ami": "ami-0123456789abcdef0",
+  "ref": "7e87f3b8f885e2d76607ae49850bc519fb755789",
+  "instanceType": "t4g.small",
+  "dataGb": 20,
+  "secretPrefix": "/qaboard/example",
+  "boardName": "Team",
+  "accent": "#3949ab",
+  "maxDocMb": 100
+}
