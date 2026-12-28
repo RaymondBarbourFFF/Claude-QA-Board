@@ -58,7 +58,8 @@ test('the WAF blocks by default, allows the configured IP sets, then a key, rate
 test('no secret in the template: the keys are Secrets Manager\'s, and no IAM access key', () => {
   expect(ofType('AWS::IAM::AccessKey')).toEqual([]);
   const names = [board.secretPrefix + '/key', board.secretPrefix + '/origin-verify',
-    ...(board.tunnelPublicKey !== undefined ? [board.secretPrefix + '/term-credential', board.secretPrefix + '/admin-key'] : [])];
+    ...(board.tunnelPublicKey !== undefined ? [board.secretPrefix + '/term-credential', board.secretPrefix + '/admin-key'] : []),
+    ...(board.tunnelPublicKey !== undefined && board.localAddress ? [board.secretPrefix + '/local-login'] : [])];
   expect(ofType('AWS::SecretsManager::Secret').map((r) => r.Properties.Name).sort()).toEqual(names.sort());
 });
 
@@ -160,6 +161,8 @@ test('nginx: the local server, by its name, through the tunnel, with the origin 
   const conf = nginxSettings('local.example.com');
   const local = conf.slice(conf.lastIndexOf('server {'));
   expect(local).toContain('server_name local.example.com;');
+  expect(local).toContain('auth_basic_user_file /etc/nginx/qaboard-local.htpasswd;');   // its own browser login, always (QA board #222)
+  expect(local).toContain('proxy_set_header Authorization "";');
   expect(conf.match(/server \{/g)).toHaveLength(2);
   expect(local).toContain('if ($http_x_origin_verify != "ORIGINKEY") { return 403; }');
   expect(local).toContain('proxy_pass http://127.0.0.1:13100;');

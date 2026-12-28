@@ -3,7 +3,8 @@
 # document <stackName>-configure (user data runs only once), so everything here can be run again: it overwrites what it
 # wrote before and restarts the board. lib/qaboard-stack.ts sets REGION, BUCKET, ORIGIN_SECRET, BOARD_SECRET,
 # BOARD_NAME, BOARD_ACCENT and MAX_DOC_MB first, and for the office tunnel (README "The office tunnel") TERM_SECRET,
-# ADMIN_SECRET, TUNNEL_KEY_PARAM, TERM_RW_PORT, TERM_RO_PORT, LOCAL_PORT and LOCAL_ADDRESS (empty without one). It writes:
+# ADMIN_SECRET, TUNNEL_KEY_PARAM, TERM_RW_PORT, TERM_RO_PORT, LOCAL_PORT, LOCAL_ADDRESS (empty without one) and
+# LOCAL_LOGIN_SECRET (the local address's browser login). It writes:
 #   - /etc/qaboard/settings, which the scripts below read;
 #   - qaboard-config, run at each start of the board: the secrets from Secrets Manager into the board's environment and
 #     nginx's settings, and the office's public key into the tunnel login;
@@ -32,6 +33,7 @@ TERM_RW_PORT=${TERM_RW_PORT:-7781}
 TERM_RO_PORT=${TERM_RO_PORT:-7782}
 LOCAL_PORT=${LOCAL_PORT:-13100}
 LOCAL_ADDRESS=${LOCAL_ADDRESS:-}
+LOCAL_LOGIN_SECRET=${LOCAL_LOGIN_SECRET:-}
 PY=$PY
 BOARD_NAME='$BOARD_NAME'
 BOARD_ACCENT='$BOARD_ACCENT'
@@ -125,6 +127,15 @@ server {
     }
 }
 CONF
+# The local address's browser login (QA board #222), from Secrets Manager's {"user":…,"password":…}, hashed for nginx.
+if [ -n "$LOCAL_ADDRESS" ] && [ -n "${LOCAL_LOGIN_SECRET:-}" ]; then
+  LOGIN=$(secret "$LOCAL_LOGIN_SECRET")
+  LUSER=$(printf '%s' "$LOGIN" | python3 -c 'import json,sys;print(json.load(sys.stdin)["user"])')
+  LPASS=$(printf '%s' "$LOGIN" | python3 -c 'import json,sys;print(json.load(sys.stdin)["password"])')
+  printf '%s:%s\n' "$LUSER" "$(printf '%s' "$LPASS" | openssl passwd -apr1 -stdin)" > /etc/nginx/qaboard-local.htpasswd.new
+  chown root:nginx /etc/nginx/qaboard-local.htpasswd.new; chmod 640 /etc/nginx/qaboard-local.htpasswd.new
+  mv -f /etc/nginx/qaboard-local.htpasswd.new /etc/nginx/qaboard-local.htpasswd
+fi
 # The local server through the tunnel, at its own name: never given the board's key (it has no use for it, and its
 # logs needn't hold it); the viewer's address and https said so that its logins count and mark them as it should.
 if [ -n "$LOCAL_ADDRESS" ]; then
@@ -135,8 +146,11 @@ server {
     client_max_body_size 150m;
     access_log /var/log/nginx/qaboard-local.log qaboard;
     if (\$http_x_origin_verify != "$ORIGIN") { return 403; }
+    auth_basic "FFF local server";
+    auth_basic_user_file /etc/nginx/qaboard-local.htpasswd;
     location / {
         proxy_pass http://127.0.0.1:$LOCAL_PORT;
+        proxy_set_header Authorization "";
         include /etc/nginx/qaboard-proxy.conf;
         proxy_set_header X-QA-Key "";
         proxy_set_header X-Forwarded-Host \$host;

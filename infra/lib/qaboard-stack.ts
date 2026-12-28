@@ -141,6 +141,14 @@ export class QaBoardStack extends cdk.Stack {
       description: 'The QA board\'s admin key: typing in its web terminal (put in with put-secret-value)',
       generateSecretString: { passwordLength: 32, excludePunctuation: true }
     }) : undefined;
+    // The local server's own browser login (QA board #222: Raymond's choice), in front of its admin's password alone:
+    // the user is fixed, the password made by Secrets Manager and read from there by the team.
+    const localLoginName = board.secretPrefix + '/local-login';
+    const localLogin = tunnel && board.localAddress ? new secretsmanager.Secret(this, 'LocalLogin', {
+      secretName: localLoginName,
+      description: 'The browser login (user and password) nginx asks for in front of the FFF local server at its own address',
+      generateSecretString: { secretStringTemplate: JSON.stringify({ user: 'fff' }), generateStringKey: 'password', passwordLength: 24, excludePunctuation: true }
+    }) : undefined;
     const tunnelKeyParam = tunnel ? new ssm.StringParameter(this, 'TunnelPublicKey', {
       parameterName: tunnelKeyName, stringValue: tunnelKey(board.tunnelPublicKey!),
       description: 'The office machine\'s public key for the QA board\'s tunnel login (read at each start of the board)'
@@ -168,6 +176,7 @@ export class QaBoardStack extends cdk.Stack {
     boardKey.grantRead(role);
     termCredential?.grantRead(role);
     adminKey?.grantRead(role);
+    localLogin?.grantRead(role);
     tunnelKeyParam?.grantRead(role);
     backups.grantReadWrite(role);
     const volume = new ec2.Volume(this, 'Data', {
@@ -197,7 +206,8 @@ export class QaBoardStack extends cdk.Stack {
         'TERM_RW_PORT=' + TUNNEL_PORTS.termRw,
         'TERM_RO_PORT=' + TUNNEL_PORTS.termRo,
         'LOCAL_PORT=' + TUNNEL_PORTS.local,
-        'LOCAL_ADDRESS=' + (board.localAddress || '')
+        'LOCAL_ADDRESS=' + (board.localAddress || ''),
+        'LOCAL_LOGIN_SECRET=' + (localLogin ? localLoginName : '')
       ] : [])
     ];
     const serverFile = (file: string) => fs.readFileSync(path.join(__dirname, '..', 'server', file), 'utf8');
@@ -389,6 +399,7 @@ export class QaBoardStack extends cdk.Stack {
         zone, recordName: board.localAddress,
         target: route53.RecordTarget.fromAlias(new route53Targets.CloudFrontTarget(local))
       });
+      new cdk.CfnOutput(this, 'QaBoardLocalLogin', { value: localLoginName, description: 'The local address\'s browser login: aws secretsmanager get-secret-value --secret-id it' });
       new cdk.CfnOutput(this, 'QaBoardLocal', { value: 'https://' + board.localAddress + '/', description: 'The FFF local server through the tunnel' });
     }
 
