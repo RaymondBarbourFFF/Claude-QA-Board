@@ -21,6 +21,15 @@
  *     limited to 2000 requests in 5 minutes from one address. Everyone else gets server/blocked.html.
  *   - The board's key is <secretPrefix>/key in Secrets Manager (made here with a placeholder; its value put in once with
  *     put-secret-value, never in a file), read by the server at each start of the board.
+ *   - The office tunnel (config tunnelPublicKey; README "The office tunnel"): the office machine logs in as the server's
+ *     user tunnel through Systems Manager (AWS-StartSSHSession, so no port is opened) as the IAM user config
+ *     tunnelUserName, which may start such a session on this server alone, and brings the office's two ttyd's (the
+ *     board's web terminal: --term-* and --admin-key, the secrets <secretPrefix>/term-credential and /admin-key) and the
+ *     FFF local server to the server's 127.0.0.1. The local server is a second distribution at config localAddress, with
+ *     the same VPC origin, WAF and nginx (its own server block there), cached never; the WAF lets a key in for the
+ *     board's address only, as nothing but the board checks it.
+ *   - Server changes after its first boot (user data runs once): the Systems Manager document <stackName>-configure runs
+ *     server/configure.sh, with this stack's settings, on the running server.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -60,6 +69,12 @@ export interface BoardConfig {
   boardName: string;
   accent: string;
   maxDocMb: number;
+  /** The office tunnel: the office machine's ssh-ed25519 public key (a value starting "PLACEHOLDER" until it is known). */
+  tunnelPublicKey?: string;
+  /** The IAM user the office machine starts the tunnel's session as (default <stackName>Tunnel). */
+  tunnelUserName?: string;
+  /** The FFF local server's address through the tunnel (in zoneName), or none. */
+  localAddress?: string;
 }
 
 export interface QaBoardStackProps extends cdk.StackProps {
@@ -70,6 +85,16 @@ export interface QaBoardStackProps extends cdk.StackProps {
 const BOARD_REPO = 'https://github.com/RaymondBarbourFFF/Claude-QA-Board.git';   // FFF's own fork (question 222)
 // The tag Data Lifecycle Manager snapshots by.
 const SNAPSHOT_TAG = { key: 'qaboard-snapshots', value: 'daily' };
+// The office tunnel's ports on the server's 127.0.0.1: the web terminal's two ttyd's (typing, watching) and the local
+// server. The tunnel login may listen on these alone (server/configure.sh).
+export const TUNNEL_PORTS = { termRw: 7781, termRo: 7782, local: 13100 };
+const ED25519_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9@._-]+)?$/;
+
+/** The tunnel's public key as config gives it: one ssh-ed25519 key, or a placeholder (no one can log in). */
+function tunnelKey(value: string): string {
+  if (ED25519_KEY.test(value) || /^PLACEHOLDER[^\n\r]*$/.test(value)) return value;
+  throw new Error('config tunnelPublicKey: one ssh-ed25519 public key on one line (no options), or a placeholder');
+}
 
 export class QaBoardStack extends cdk.Stack {
   readonly distribution: cloudfront.Distribution;
@@ -95,6 +120,31 @@ export class QaBoardStack extends cdk.Stack {
       description: 'The QA board\'s own key (put in with put-secret-value; the server reads it at each start of the board)',
       generateSecretString: { passwordLength: 32, excludePunctuation: true }
     });
+    // The office tunnel's: the ttyd's user:password, and the key typing in the web terminal needs (both made with
+    // placeholders, their values put in with put-secret-value), and the office's public key, not secret.
+    const tunnel = board.tunnelPublicKey !== undefined;
+    if (board.localAddress !== undefined && !tunnel) throw new Error('config localAddress needs the tunnel (tunnelPublicKey)');
+    if (board.localAddress !== undefined && !(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(board.localAddress)
+        && board.localAddress.endsWith('.' + board.zoneName) && board.localAddress !== address)) {
+      throw new Error('config localAddress: a name in zoneName, not the board\'s address');
+    }
+    const termCredentialName = board.secretPrefix + '/term-credential';
+    const adminKeyName = board.secretPrefix + '/admin-key';
+    const tunnelKeyName = board.secretPrefix + '/tunnel-public-key';
+    const termCredential = tunnel ? new secretsmanager.Secret(this, 'TermCredential', {
+      secretName: termCredentialName,
+      description: 'user:password of the office\'s ttyd\'s (ttyd -c), which the QA board sends them through the tunnel (put in with put-secret-value)',
+      generateSecretString: { passwordLength: 32, excludePunctuation: true }
+    }) : undefined;
+    const adminKey = tunnel ? new secretsmanager.Secret(this, 'AdminKey', {
+      secretName: adminKeyName,
+      description: 'The QA board\'s admin key: typing in its web terminal (put in with put-secret-value)',
+      generateSecretString: { passwordLength: 32, excludePunctuation: true }
+    }) : undefined;
+    const tunnelKeyParam = tunnel ? new ssm.StringParameter(this, 'TunnelPublicKey', {
+      parameterName: tunnelKeyName, stringValue: tunnelKey(board.tunnelPublicKey!),
+      description: 'The office machine\'s public key for the QA board\'s tunnel login (read at each start of the board)'
+    }) : undefined;
     const backups = new s3.Bucket(this, 'Backups', {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       encryption: s3.BucketEncryption.S3_MANAGED,
@@ -116,6 +166,9 @@ export class QaBoardStack extends cdk.Stack {
     });
     originKey.grantRead(role);
     boardKey.grantRead(role);
+    termCredential?.grantRead(role);
+    adminKey?.grantRead(role);
+    tunnelKeyParam?.grantRead(role);
     backups.grantReadWrite(role);
     const volume = new ec2.Volume(this, 'Data', {
       availabilityZone: subnet.availabilityZone,
@@ -127,19 +180,35 @@ export class QaBoardStack extends cdk.Stack {
     cdk.Tags.of(volume).add(SNAPSHOT_TAG.key, SNAPSHOT_TAG.value);
     cdk.Tags.of(volume).add('Name', name + '-data');
 
-    const userData = ec2.UserData.forLinux();
-    userData.addCommands(
+    // The settings server/setup.sh and server/configure.sh are run with: at the first boot (user data), and by the
+    // configure document on the running server.
+    const settings = [
       'REGION=' + stack.region,
-      'VOLUME_ID=' + volume.volumeId,
       'BUCKET=' + backups.bucketName,
       'ORIGIN_SECRET=' + originKeyName,
       'BOARD_SECRET=' + boardKeyName,
-      'BOARD_REPO=' + BOARD_REPO,
-      'BOARD_REF=' + board.ref,
       "BOARD_NAME='" + board.boardName.replace(/'/g, '') + "'",
       'BOARD_ACCENT=' + board.accent.replace(/[^#0-9a-fA-F]/g, ''),
       'MAX_DOC_MB=' + Math.round(board.maxDocMb),
-      fs.readFileSync(path.join(__dirname, '..', 'server', 'setup.sh'), 'utf8'));
+      ...(tunnel ? [
+        'TERM_SECRET=' + termCredentialName,
+        'ADMIN_SECRET=' + adminKeyName,
+        'TUNNEL_KEY_PARAM=' + tunnelKeyName,
+        'TERM_RW_PORT=' + TUNNEL_PORTS.termRw,
+        'TERM_RO_PORT=' + TUNNEL_PORTS.termRo,
+        'LOCAL_PORT=' + TUNNEL_PORTS.local,
+        'LOCAL_ADDRESS=' + (board.localAddress || '')
+      ] : [])
+    ];
+    const serverFile = (file: string) => fs.readFileSync(path.join(__dirname, '..', 'server', file), 'utf8');
+    const userData = ec2.UserData.forLinux();
+    userData.addCommands(
+      ...settings,
+      'VOLUME_ID=' + volume.volumeId,
+      'BOARD_REPO=' + BOARD_REPO,
+      'BOARD_REF=' + board.ref,
+      serverFile('setup.sh'),
+      serverFile('configure.sh'));
     this.instance = new ec2.Instance(this, 'Server', {
       vpc,
       vpcSubnets: { subnets: [subnet] },
@@ -157,6 +226,40 @@ export class QaBoardStack extends cdk.Stack {
     new ec2.CfnVolumeAttachment(this, 'DataAttachment', {
       instanceId: this.instance.instanceId, volumeId: volume.volumeId, device: '/dev/sdf'
     });
+    // server/configure.sh with these settings, for the running server (aws ssm send-command, README "Running it").
+    const configure = new ssm.CfnDocument(this, 'Configure', {
+      name: board.stackName + '-configure',
+      documentType: 'Command',
+      updateMethod: 'NewVersion',
+      content: {
+        schemaVersion: '2.2',
+        description: 'The QA board: server/configure.sh with the stack\'s settings (restarts the board)',
+        mainSteps: [{ action: 'aws:runShellScript', name: 'configure', inputs: {
+          timeoutSeconds: '600', runCommand: ['#!/bin/bash', ...settings, ...serverFile('configure.sh').split('\n')]
+        } }]
+      }
+    });
+
+    // The office tunnel's IAM user: a Systems Manager session to this server's sshd (AWS-StartSSHSession) and nothing
+    // else, not even a shell session (SessionDocumentAccessCheck: only the documents named here); its own sessions
+    // ended or resumed. Its access key is made by hand, never here (README "The office tunnel").
+    const tunnelUser = tunnel ? new iam.User(this, 'TunnelUser', { userName: board.tunnelUserName || board.stackName + 'Tunnel' }) : undefined;
+    if (tunnelUser) {
+      tunnelUser.addToPolicy(new iam.PolicyStatement({
+        sid: 'TunnelSession',
+        actions: ['ssm:StartSession'],
+        resources: [
+          stack.formatArn({ service: 'ec2', resource: 'instance', resourceName: this.instance.instanceId }),
+          stack.formatArn({ service: 'ssm', account: '', resource: 'document', resourceName: 'AWS-StartSSHSession' })
+        ],
+        conditions: { BoolIfExists: { 'ssm:SessionDocumentAccessCheck': 'true' } }
+      }));
+      tunnelUser.addToPolicy(new iam.PolicyStatement({
+        sid: 'OwnSessions',
+        actions: ['ssm:TerminateSession', 'ssm:ResumeSession'],
+        resources: [stack.formatArn({ service: 'ssm', resource: 'session', resourceName: '${aws:username}-*' })]
+      }));
+    }
     // A failed host: the server is moved to another, its volumes with it.
     new cloudwatch.Alarm(this, 'Recover', {
       alarmDescription: 'The QA board\'s host failed its status check: recover the server',
@@ -215,7 +318,11 @@ export class QaBoardStack extends cdk.Stack {
         { name: 'key-rate', priority: 100, action: { block: {} },
           statement: { rateBasedStatement: { limit: 2000, evaluationWindowSec: 300, aggregateKeyType: 'IP', scopeDownStatement: hasKey } },
           visibilityConfig: visibility(name + '-key-rate') },
-        { name: 'key', priority: 101, action: { allow: {} }, statement: hasKey, visibilityConfig: visibility(name + '-key') }
+        // Only the board checks a key: none lets anyone into the local server.
+        { name: 'key', priority: 101, action: { allow: {} }, visibilityConfig: visibility(name + '-key'),
+          statement: board.localAddress ? { andStatement: { statements: [hasKey, { notStatement: { statement: {
+            byteMatchStatement: { fieldToMatch: { singleHeader: { Name: 'host' } }, positionalConstraint: 'STARTS_WITH',
+              searchString: board.localAddress, textTransformations: [{ priority: 0, type: 'LOWERCASE' }] } } } }] } } : hasKey }
       ]
     });
 
@@ -254,6 +361,37 @@ export class QaBoardStack extends cdk.Stack {
       target: route53.RecordTarget.fromAlias(new route53Targets.CloudFrontTarget(this.distribution))
     });
 
+    // The FFF local server through the tunnel: its own certificate and distribution, the same VPC origin (nginx tells
+    // the two apart by the Host), WAF and headers, nothing cached. IPv4 only, as the board's: the WAF's IP sets are.
+    if (board.localAddress) {
+      const localCertificate = new acm.Certificate(this, 'LocalCertificate', {
+        domainName: board.localAddress,
+        validation: acm.CertificateValidation.fromDns(zone)
+      });
+      const local = new cloudfront.Distribution(this, 'LocalDistribution', {
+        comment: 'The FFF local server through the QA board\'s tunnel, ' + board.localAddress,
+        domainNames: [board.localAddress],
+        certificate: localCertificate,
+        enableIpv6: false,
+        webAclId: acl.attrArn,
+        priceClass: cloudfront.PriceClass.PRICE_CLASS_100,
+        defaultBehavior: {
+          origin,
+          viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+          allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
+          cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
+          originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER,
+          responseHeadersPolicy: noindex,
+          compress: true
+        }
+      });
+      new route53.ARecord(this, 'LocalAddress', {
+        zone, recordName: board.localAddress,
+        target: route53.RecordTarget.fromAlias(new route53Targets.CloudFrontTarget(local))
+      });
+      new cdk.CfnOutput(this, 'QaBoardLocal', { value: 'https://' + board.localAddress + '/', description: 'The FFF local server through the tunnel' });
+    }
+
     // The settings it was deployed with, kept beside it (config/<name>.json is git-ignored): fetch them to deploy again.
     new ssm.StringParameter(this, 'DeployConfig', {
       parameterName: board.secretPrefix + '/deploy-config', stringValue: JSON.stringify(board, null, 1),
@@ -262,5 +400,9 @@ export class QaBoardStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'QaBoardServer', { value: this.instance.instanceId, description: 'aws ssm start-session --target it' });
     new cdk.CfnOutput(this, 'QaBoardBackups', { value: backups.bucketName, description: 'The nightly copies (nightly/qaboard.db, nightly/docs.tar.gz)' });
     new cdk.CfnOutput(this, 'QaBoardKey', { value: boardKeyName, description: 'The board\'s key: put-secret-value once, then restart qaboard' });
+    new cdk.CfnOutput(this, 'QaBoardConfigure', { value: configure.ref, description: 'aws ssm send-command --document-name it: server/configure.sh on the running server' });
+    if (tunnelUser) {
+      new cdk.CfnOutput(this, 'QaBoardTunnelUser', { value: tunnelUser.userName, description: 'The office tunnel\'s IAM user (its access key made by hand)' });
+    }
   }
 }

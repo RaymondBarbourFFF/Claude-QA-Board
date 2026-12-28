@@ -1,0 +1,11 @@
+# board-tunnel.conf: board-tunnel.sh's settings (copy to board-tunnel.conf beside it). Nothing here is secret: the access
+# key is in ~/.aws/credentials [qaboard-tunnel], the tunnel's private key in ~/.ssh.
+# The QA board's server: the stack's output QaBoardServer.
+INSTANCE_ID=i-0123456789abcdef0
+# The tunnel's own private key (ssh-keygen -t ed25519 -N '' -f ~/.ssh/qaboard_tunnel); its .pub is config tunnelPublicKey.
+KEY=$HOME/.ssh/qaboard_tunnel
+# Where the local server answers on this machine (the container's 3100: http://127.0.0.1:3100/).
+LOCAL_PORT=3100
+# The AWS CLI profile with the IAM user QaBoardTunnel's access key, and the board's region.
+PROFILE=qaboard-tunnel
+REGION=us-east-1

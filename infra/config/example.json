@@ -20,5 +20,8 @@
   "secretPrefix": "/qaboard/example",
   "boardName": "Team",
   "accent": "#3949ab",
-  "maxDocMb": 100
+  "maxDocMb": 100,
+  "tunnelPublicKey": "PLACEHOLDER: leave tunnelPublicKey, tunnelUserName and localAddress out for no office tunnel",
+  "tunnelUserName": "QaBoardExampleTunnel",
+  "localAddress": "local.example.com"
 }
