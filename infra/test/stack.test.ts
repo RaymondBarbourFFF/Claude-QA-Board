@@ -173,3 +173,15 @@ test('nginx: the local server, by its name, through the tunnel, with the origin 
   expect(local).toMatch(/include \S*\/etc\/nginx\/qaboard-proxy\.conf;/);   // websockets, Host, https, long timeouts
   expect(local).toContain('error_page 502 504 = @down;');
 });
+
+test('nginx: the local server\'s login once given is a cookie, so Chrome dropping the Basic login never asks again', () => {
+  const conf = nginxSettings('local.example.com');
+  const local = conf.slice(conf.lastIndexOf('server {'));
+  const map = /map \$cookie_fff_local \$local_login \{ "([0-9a-f]{32})" off; default "FFF local server"; \}/.exec(conf);
+  expect(map).not.toBeNull();
+  expect(local).toContain('auth_basic $local_login;');
+  // Given only with an answer the login let through: never "always", which would put it on nginx's own 401 too.
+  expect(local).toContain('add_header Set-Cookie "fff_local=' + map![1] + '; Max-Age=2592000; Path=/; Secure; HttpOnly; SameSite=Lax";');
+  expect(local).not.toMatch(/Set-Cookie[^;\n]*;[^\n]*always;/);
+  expect(nginxSettings('local.example.com')).not.toContain(map![1]);   // no login to make it from: a new random one each time
+});

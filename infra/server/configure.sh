@@ -135,21 +135,31 @@ if [ -n "$LOCAL_ADDRESS" ] && [ -n "${LOCAL_LOGIN_SECRET:-}" ]; then
   printf '%s:%s\n' "$LUSER" "$(printf '%s' "$LPASS" | openssl passwd -apr1 -stdin)" > /etc/nginx/qaboard-local.htpasswd.new
   chown root:nginx /etc/nginx/qaboard-local.htpasswd.new; chmod 640 /etc/nginx/qaboard-local.htpasswd.new
   mv -f /etc/nginx/qaboard-local.htpasswd.new /etc/nginx/qaboard-local.htpasswd
+  # The cookie that stands for the login once given (below): made from the password, so a new password ends it too;
+  # 32 characters (128 bits), as a longer key no longer fits nginx's map at its default map_hash_bucket_size (64).
+  LCOOKIE=$(printf 'local-cookie:%s' "$LPASS" | sha256sum | cut -c1-32)
 fi
+# Without a login to make it from, a random one nobody has: the browser login is then the only way in.
+LCOOKIE=${LCOOKIE:-$(openssl rand -hex 16)}
 # The local server through the tunnel, at its own name: never given the board's key (it has no use for it, and its
 # logs needn't hold it); the viewer's address and https said so that its logins count and mark them as it should.
+# Once the browser login is given, a cookie (30 days, renewed by each answer) lets the browser in without it: Chrome
+# forgets a Basic login whenever an answer is 401 without a Basic challenge, which the FFF site's own "not signed in"
+# answers are (data/account/me on every page), so without it the login box came back again and again.
 if [ -n "$LOCAL_ADDRESS" ]; then
   cat >> /etc/nginx/conf.d/qaboard.conf <<CONF
+map \$cookie_fff_local \$local_login { "$LCOOKIE" off; default "FFF local server"; }
 server {
     listen 8080;
     server_name $LOCAL_ADDRESS;
     client_max_body_size 150m;
     access_log /var/log/nginx/qaboard-local.log qaboard;
     if (\$http_x_origin_verify != "$ORIGIN") { return 403; }
-    auth_basic "FFF local server";
+    auth_basic \$local_login;
     auth_basic_user_file /etc/nginx/qaboard-local.htpasswd;
     location / {
         proxy_pass http://127.0.0.1:$LOCAL_PORT;
+        add_header Set-Cookie "fff_local=$LCOOKIE; Max-Age=2592000; Path=/; Secure; HttpOnly; SameSite=Lax";
         proxy_set_header Authorization "";
         include /etc/nginx/qaboard-proxy.conf;
         proxy_set_header X-QA-Key "";
